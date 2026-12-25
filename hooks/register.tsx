@@ -17,6 +17,9 @@ Rules:
 - Write in the user's voice (first person), addressed to the assistant.
 - Output ONLY the rewritten prompt. No preamble, no quotes, no explanations.`
 
+// Thinking spends from this cap too, and a reply cut at it still reads as answered.
+const MAX_TOKENS = 16384
+
 async function master($: EngineInterface): Promise<string> {
   if ((await read($, status)) === 'working') return 'Prompt Master is already working.'
   const box = await $.prompt.read()
@@ -32,7 +35,7 @@ async function master($: EngineInterface): Promise<string> {
       model: 'sonnet',
       system: SYSTEM,
       prompt: `Rewrite this rough prompt:\n\n<rough_prompt>\n${draft}\n</rough_prompt>`,
-      maxTokens: 2048,
+      maxTokens: MAX_TOKENS,
       effort: 'low',
       timeoutMs: 45000,
     })
@@ -42,7 +45,17 @@ async function master($: EngineInterface): Promise<string> {
       $.ui.toast(`Prompt Master failed (${why}); your draft is unchanged`)
       return `Rewrite failed (${why}).`
     }
+    if (r.usage.output_tokens >= MAX_TOKENS) {
+      await update($, status, () => 'error')
+      $.ui.toast('Prompt Master ran out of room; your draft is unchanged')
+      return 'Rewrite failed (reply was cut off).'
+    }
     const better = r.text.trim().replace(/^<\/?rough_prompt>|<\/?rough_prompt>$/g, '').trim()
+    if ((await $.prompt.read()).text !== box.text) {
+      await update($, status, () => 'idle')
+      $.ui.toast('Prompt Master: the box changed while rewriting, so it was left alone')
+      return `Here is the improved prompt:\n\n${better}`
+    }
     const filled = await $.prompt.fill({ text: better, mode: 'replace' })
     if (!filled.isFilled) {
       await update($, status, () => 'error')
@@ -53,6 +66,10 @@ async function master($: EngineInterface): Promise<string> {
     await update($, status, () => 'done')
     $.ui.toast('✨ Prompt rewritten. Review it, then send')
     return 'Prompt rewritten in the box.'
+  } catch (err) {
+    await update($, status, () => 'error')
+    $.ui.toast('Prompt Master could not run; your draft is unchanged')
+    return `Rewrite failed (${err instanceof Error ? err.message : String(err)}).`
   } finally {
     $.ui.status(undefined)
   }
